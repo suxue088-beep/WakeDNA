@@ -130,6 +130,19 @@ fun AlarmEditorScreen(
     var showRecorderDialog by remember { mutableStateOf(false) }
     var showAppPickerDialog by remember { mutableStateOf(false) }
     var customBgToggle by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var canWriteSettings by remember { mutableStateOf(Settings.System.canWrite(context)) }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                canWriteSettings = Settings.System.canWrite(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(alarmId) {
         if (alarmId != null && alarmId > 0L) {
@@ -193,7 +206,12 @@ fun AlarmEditorScreen(
                 },
                 actions = {
                     Button(
+                        enabled = !isSaving,
                         onClick = {
+                            if (isSaving) return@Button
+                            isSaving = true
+                            previewController.stopPreview()
+                            isPreviewPlaying = false
                             scope.launch {
                                 val finalAlarm = draft.copy(
                                     enabled = true,
@@ -214,7 +232,7 @@ fun AlarmEditorScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = WakeOrange),
                         modifier = Modifier.padding(end = 10.dp)
                     ) {
-                        Text("保存", fontWeight = FontWeight.Bold)
+                        Text(if (isSaving) "保存中…" else "保存", fontWeight = FontWeight.Bold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -526,10 +544,9 @@ fun AlarmEditorScreen(
                 )
                 AnimatedVisibility(visible = draft.forceMaxBrightness) {
                     Column(modifier = Modifier.padding(top = 6.dp)) {
-                        val canWrite = Settings.System.canWrite(context)
                         SwitchRow(
                             title = "同步拉满全局系统亮度（可选）",
-                            subtitle = if (canWrite) {
+                            subtitle = if (canWriteSettings) {
                                 "已获 WRITE_SETTINGS 授权，停铃后自动恢复原系统亮度"
                             } else {
                                 "需要「修改系统设置」权限，点击下方按钮一键前往开启"
@@ -542,7 +559,7 @@ fun AlarmEditorScreen(
                                 draft = draft.copy(forceSystemBrightness = enabled)
                             }
                         )
-                        if (!canWrite) {
+                        if (!canWriteSettings) {
                             TextButton(
                                 onClick = {
                                     PermissionHelper.openPermissionSettings(context, PermissionKind.WRITE_SETTINGS)

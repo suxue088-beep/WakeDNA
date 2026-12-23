@@ -13,6 +13,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -95,6 +97,18 @@ class AlarmRingingActivity : ComponentActivity() {
                         onSnooze = { triggerSnooze() },
                         onDismissCompleted = { triggerDismissAndPostAction(current) }
                     )
+                } else if (dismissHandled) {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier
+                            .fillMaxSize()
+                            .background(androidx.compose.ui.graphics.Color(0xFF0E1016)),
+                        contentAlignment = androidx.compose.ui.Alignment.Center
+                    ) {
+                        androidx.compose.material3.Text(
+                            text = "闹钟已停止，解锁后即将联动跳转…",
+                            color = androidx.compose.ui.graphics.Color(0xFFE2E8F0)
+                        )
+                    }
                 }
             }
         }

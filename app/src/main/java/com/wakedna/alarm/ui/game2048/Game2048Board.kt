@@ -197,7 +197,12 @@ private fun AnimatedTile(
 
     Box(
         modifier = Modifier
-            .offset(x = animX, y = animY)
+            .offset {
+                androidx.compose.ui.unit.IntOffset(
+                    x = animX.roundToPx(),
+                    y = animY.roundToPx()
+                )
+            }
             .size(cellSize)
             .graphicsLayer(
                 scaleX = scaleAnim.value,

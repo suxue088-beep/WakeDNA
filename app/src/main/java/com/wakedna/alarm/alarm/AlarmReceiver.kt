@@ -5,13 +5,19 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 
+import com.wakedna.alarm.util.WakeDnaLogger
+
 class AlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        WakeDnaLogger.i("AlarmReceiver", "onReceive action=${intent.action}")
         when (intent.action) {
             ACTION_TRIGGER_ALARM -> {
                 val alarmId = intent.getLongExtra(EXTRA_ALARM_ID, -1L)
-                if (alarmId <= 0L) return
+                if (alarmId <= 0L) {
+                    WakeDnaLogger.w("AlarmReceiver", "ignored ACTION_TRIGGER_ALARM with invalid alarmId=$alarmId")
+                    return
+                }
                 val snoozeUsedCount = intent.getIntExtra(EXTRA_SNOOZE_USED_COUNT, 0)
                 val serviceIntent = Intent(context, AlarmRingingService::class.java).apply {
                     action = AlarmRingingService.ACTION_START_RINGING
@@ -25,14 +31,17 @@ class AlarmReceiver : BroadcastReceiver() {
                 val serviceIntent = Intent(context, AlarmRingingService::class.java).apply {
                     action = AlarmRingingService.ACTION_SNOOZE_RINGING
                 }
-                context.startService(serviceIntent)
+                runCatching { context.startService(serviceIntent) }
+                    .onFailure { WakeDnaLogger.w("AlarmReceiver", "startService(snooze) failed", it) }
             }
 
             ACTION_DISMISS_FROM_NOTIFICATION -> {
                 val serviceIntent = Intent(context, AlarmRingingService::class.java).apply {
                     action = AlarmRingingService.ACTION_DISMISS_RINGING
+                    putExtra(AlarmRingingService.EXTRA_STOP_REASON, "notification_dismiss")
                 }
-                context.startService(serviceIntent)
+                runCatching { context.startService(serviceIntent) }
+                    .onFailure { WakeDnaLogger.w("AlarmReceiver", "startService(dismiss) failed", it) }
             }
         }
     }

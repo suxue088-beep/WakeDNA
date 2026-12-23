@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -46,6 +47,7 @@ class AlarmRingingService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaPlayer: MediaPlayer? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var rampJob: Job? = null
     private var volumeGuardJob: Job? = null
@@ -290,6 +292,14 @@ class AlarmRingingService : Service() {
 
         runCatching {
             player.prepare()
+            val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes)
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+            runCatching {
+                audioManager.requestAudioFocus(focusReq)
+                synchronized(playbackLock) { audioFocusRequest = focusReq }
+            }
             if (alarm.soundConfig.gradualVolume) {
                 player.setVolume(0.08f, 0.08f)
                 player.start()
@@ -445,10 +455,12 @@ class AlarmRingingService : Service() {
         rampJob?.cancel()
         rampJob = null
         unregisterVolumeGuard()
-        val playerToStop = synchronized(playbackLock) {
+        val (playerToStop, focusToAbandon) = synchronized(playbackLock) {
             val p = mediaPlayer
+            val f = audioFocusRequest
             mediaPlayer = null
-            p
+            audioFocusRequest = null
+            p to f
         }
         if (playerToStop != null) {
             runCatching {
@@ -460,6 +472,9 @@ class AlarmRingingService : Service() {
             RingingStateHolder.markAudioState(playing = false, reason = reason)
         } else {
             WakeDnaLogger.i("AlarmService", "stopPlaybackOnly no active MediaPlayer (reason=$reason)")
+        }
+        focusToAbandon?.let { req ->
+            runCatching { audioManager.abandonAudioFocusRequest(req) }
         }
         stopVibration()
     }
@@ -548,7 +563,7 @@ class AlarmRingingService : Service() {
             builder.addAction(0, "贪睡 ${alarm.snoozeMinutes} 分钟", snoozePi)
         }
 
-        if (alarm != null && !alarm.taskConfig.hasAnyTask) {
+        if (alarm != null && !alarm.taskConfig.hasAnyTask && !alarm.postDismissConfig.hasEffectiveAction) {
             val dismissIntent = Intent(this, AlarmReceiver::class.java).apply {
                 action = AlarmReceiver.ACTION_DISMISS_FROM_NOTIFICATION
             }

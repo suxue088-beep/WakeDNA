@@ -19,6 +19,8 @@ import com.wakedna.alarm.util.WakeDnaLogger
 
 class MainActivity : ComponentActivity() {
 
+    private var redirectedInCurrentCreate = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WakeDnaLogger.i(
@@ -26,7 +28,7 @@ class MainActivity : ComponentActivity() {
             "onCreate isRinging=${RingingStateHolder.isRinging} activeAlarmId=${RingingStateHolder.activeState.value?.alarm?.id}"
         )
         // 若进程已在响铃中，抢在渲染主界面前立即跳回响铃页，避免闪屏
-        redirectToRingingIfActive(source = "onCreate")
+        redirectedInCurrentCreate = redirectToRingingIfActive(source = "onCreate")
 
         enableEdgeToEdge()
         setContent {
@@ -48,12 +50,17 @@ class MainActivity : ComponentActivity() {
             "MainActivity",
             "onNewIntent isRinging=${RingingStateHolder.isRinging}"
         )
-        redirectToRingingIfActive(source = "onNewIntent")
+        redirectedInCurrentCreate = redirectToRingingIfActive(source = "onNewIntent")
     }
 
     override fun onResume() {
         super.onResume()
-        val redirected = redirectToRingingIfActive(source = "onResume")
+        val redirected = if (redirectedInCurrentCreate) {
+            redirectedInCurrentCreate = false
+            false
+        } else {
+            redirectToRingingIfActive(source = "onResume")
+        }
         WakeDnaLogger.i(
             "MainActivity",
             "onResume isRinging=${RingingStateHolder.isRinging} redirected=$redirected"
@@ -62,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        redirectedInCurrentCreate = false
         WakeDnaLogger.i("MainActivity", "onPause")
     }
 
