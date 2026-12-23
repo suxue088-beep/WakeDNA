@@ -28,7 +28,9 @@ import com.wakedna.alarm.WakeDnaApp
 import com.wakedna.alarm.data.model.AlarmConfig
 import com.wakedna.alarm.data.model.PresetRingtone
 import com.wakedna.alarm.data.model.SoundSourceType
+import com.wakedna.alarm.domain.AlarmAudioPolicy
 import com.wakedna.alarm.ui.ringing.AlarmRingingActivity
+import com.wakedna.alarm.util.WakeDnaLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +57,7 @@ class AlarmRingingService : Service() {
     private var currentAlarm: AlarmConfig? = null
     private var currentSnoozeUsed: Int = 0
     private var currentDormMute: Boolean = false
+    private val playbackLock = Any()
 
     private val audioManager: AudioManager
         get() = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -62,7 +65,9 @@ class AlarmRingingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        WakeDnaLogger.i("AlarmService", "onStartCommand action=$action startId=$startId")
+        when (action) {
             ACTION_START_RINGING -> {
                 val alarmId = intent.getLongExtra(AlarmReceiver.EXTRA_ALARM_ID, -1L)
                 val snoozeUsed = intent.getIntExtra(AlarmReceiver.EXTRA_SNOOZE_USED_COUNT, 0)
@@ -74,18 +79,28 @@ class AlarmRingingService : Service() {
             }
 
             ACTION_DISMISS_RINGING -> {
-                handleDismiss()
+                val reason = intent.getStringExtra(EXTRA_STOP_REASON) ?: "user_dismiss"
+                handleDismiss(reason)
+            }
+
+            else -> {
+                WakeDnaLogger.w("AlarmService", "onStartCommand ignored unknown action=$action")
             }
         }
         return START_NOT_STICKY
     }
 
     private fun startRingingForAlarm(alarmId: Long, snoozeUsed: Int) {
+        WakeDnaLogger.i(
+            "AlarmService",
+            "startRingingForAlarm requested alarmId=$alarmId snoozeUsed=$snoozeUsed"
+        )
         // 先立即前台化避免 Android 8+ ANR
         val placeholderNotification = buildNotification(
             alarm = null,
             snoozeUsed = snoozeUsed,
-            dormMute = false
+            dormMute = false,
+            linkedAppSilent = false
         )
         startForeground(NOTIFICATION_ID, placeholderNotification)
 
@@ -94,43 +109,84 @@ class AlarmRingingService : Service() {
             val snapshot = app.alarmRepository.getSnapshot()
             val alarm = snapshot.alarms.firstOrNull { it.id == alarmId }
             if (alarm == null) {
-                stopAllAndFinish()
+                WakeDnaLogger.w("AlarmService", "alarmId=$alarmId not found in repository, stopping service")
+                stopAllAndFinish(reason = "alarm_not_found")
                 return@launch
             }
 
-            stopPlaybackOnly()
+            stopPlaybackOnly(reason = "restart_for_new_alarm")
 
             currentAlarm = alarm
             currentSnoozeUsed = snoozeUsed
             currentDormMute = snapshot.settings.dormMuteMode
 
+            val audioDecision = AlarmAudioPolicy.evaluateRingingAudio(
+                alarm = alarm,
+                dormMuteActive = currentDormMute
+            )
+            WakeDnaLogger.i(
+                "AlarmService",
+                "ringing started alarmId=${alarm.id} time=${alarm.formattedTime()} " +
+                    "snooze=$snoozeUsed/${alarm.maxSnoozeCount} dormMute=$currentDormMute " +
+                    "audioDecision=${audioDecision.reason} playAudio=${audioDecision.shouldPlayAlarmAudio}"
+            )
+
             acquireWakeLock()
+
+            // 注册同步停音句柄，确保停铃跳转关联应用时能瞬间切断铃声避免混响
+            RingingStateHolder.registerImmediateAudioStopper { stopReason ->
+                stopPlaybackOnly(reason = stopReason)
+                restoreAlarmVolumeIfSaved(reason = stopReason)
+            }
 
             val activeState = ActiveRingingState(
                 alarm = alarm,
                 snoozeUsedCount = snoozeUsed,
-                dormMuteActive = currentDormMute
+                dormMuteActive = currentDormMute,
+                normalRingtoneMutedForLinkedApp = audioDecision.mutedForLinkedApp,
+                audioPlaying = false
             )
-            RingingStateHolder.update(activeState)
+            RingingStateHolder.update(activeState, reason = "alarm_ringing_started")
 
             // 更新为带完整全屏 Intent 与标签内容的正式响铃通知
             startForeground(
                 NOTIFICATION_ID,
-                buildNotification(alarm, snoozeUsed, currentDormMute)
+                buildNotification(
+                    alarm = alarm,
+                    snoozeUsed = snoozeUsed,
+                    dormMute = currentDormMute,
+                    linkedAppSilent = audioDecision.mutedForLinkedApp
+                )
             )
 
-            // 声音与震动控制（遵循宿舍静音/应急模式）
-            if (!currentDormMute) {
+            // 声音与震动控制（解耦普通闹铃与关联应用独立模式，宿舍静音优先级最高）
+            if (audioDecision.shouldPlayAlarmAudio) {
                 applyAlarmVolumeAndGuard(alarm)
                 startAudioPlayback(alarm)
+            } else {
+                RingingStateHolder.markAudioState(playing = false, reason = audioDecision.reason)
             }
+
             if (alarm.vibrate) {
-                startVibration(gentle = currentDormMute)
+                startVibration(gentle = audioDecision.gentleVibration)
             }
 
             // 尝试拉起全屏响铃界面（锁屏或后台时由全屏通知 FullScreenIntent 协同兜底）
-            val ringingIntent = buildRingingActivityIntent(alarm.id, snoozeUsed)
-            runCatching { startActivity(ringingIntent) }
+            val ringingIntent = AlarmRingingActivity.createResumeIntent(
+                context = this@AlarmRingingService,
+                alarmId = alarm.id,
+                snoozeUsedCount = snoozeUsed
+            )
+            runCatching {
+                startActivity(ringingIntent)
+                WakeDnaLogger.i("AlarmService", "launched AlarmRingingActivity directly for alarmId=${alarm.id}")
+            }.onFailure { err ->
+                WakeDnaLogger.w(
+                    "AlarmService",
+                    "direct startActivity blocked/failed (relying on FullScreenIntent)",
+                    err
+                )
+            }
         }
     }
 
@@ -143,6 +199,10 @@ class AlarmRingingService : Service() {
         val targetRatio = alarm.soundConfig.volumePercent.coerceIn(10, 100) / 100f
         val targetVol = (maxVol * targetRatio).roundToInt().coerceIn(1, maxVol)
         lockedTargetVolume = targetVol
+        WakeDnaLogger.i(
+            "AlarmService",
+            "applyAlarmVolume saved=$savedAlarmVolume target=$targetVol/$maxVol (${alarm.soundConfig.volumePercent}%) antiVolumeDown=${alarm.antiVolumeDown}"
+        )
         runCatching {
             audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
         }
@@ -158,6 +218,7 @@ class AlarmRingingService : Service() {
         val enforceVolume = {
             val nowVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
             if (nowVol < targetVol) {
+                WakeDnaLogger.i("AlarmService", "antiVolumeDown restored STREAM_ALARM $nowVol -> $targetVol")
                 runCatching {
                     audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetVol, 0)
                 }
@@ -221,6 +282,8 @@ class AlarmRingingService : Service() {
 
         val loaded = loadDataSourceWithFallback(player, alarm)
         if (!loaded) {
+            WakeDnaLogger.e("AlarmService", "failed to load any audio source for alarmId=${alarm.id}")
+            RingingStateHolder.markAudioState(playing = false, reason = "audio_load_failed")
             player.release()
             return
         }
@@ -235,8 +298,16 @@ class AlarmRingingService : Service() {
                 player.setVolume(1.0f, 1.0f)
                 player.start()
             }
-            mediaPlayer = player
-        }.onFailure {
+            synchronized(playbackLock) {
+                mediaPlayer = player
+            }
+            RingingStateHolder.markAudioState(
+                playing = true,
+                reason = "playback_started_${alarm.soundConfig.sourceType.name.lowercase()}"
+            )
+        }.onFailure { err ->
+            WakeDnaLogger.e("AlarmService", "MediaPlayer prepare/start failed", err)
+            RingingStateHolder.markAudioState(playing = false, reason = "playback_start_exception")
             runCatching { player.release() }
         }
     }
@@ -273,7 +344,7 @@ class AlarmRingingService : Service() {
 
         if (primaryOk) return true
 
-        // 兜底：若用户文件失效或权限被收回，自动回退到内置清脆闹铃，绝不静默误事
+        WakeDnaLogger.w("AlarmService", "primary sound source (${cfg.sourceType}) failed, falling back to alarm_pulse")
         return runCatching {
             player.reset()
             player.setAudioAttributes(
@@ -299,7 +370,7 @@ class AlarmRingingService : Service() {
         rampJob?.cancel()
         rampJob = serviceScope.launch {
             val steps = 40
-            val stepDelay = 500L // 总计约 20 秒平滑渐强
+            val stepDelay = 500L
             for (i in 1..steps) {
                 if (!isActive) break
                 val level = 0.08f + (0.92f * i / steps)
@@ -343,58 +414,73 @@ class AlarmRingingService : Service() {
     private fun handleSnooze() {
         val alarm = currentAlarm
         val nextCount = currentSnoozeUsed + 1
+        WakeDnaLogger.i("AlarmService", "handleSnooze alarmId=${alarm?.id} nextSnoozeUsed=$nextCount")
         serviceScope.launch {
             val app = applicationContext as WakeDnaApp
             if (alarm != null && alarm.maxSnoozeCount > 0 && currentSnoozeUsed < alarm.maxSnoozeCount) {
                 app.alarmScheduler.scheduleSnooze(alarm, nextCount)
             }
-            stopAllAndFinish()
+            stopAllAndFinish(reason = "snooze_triggered")
         }
     }
 
-    private fun handleDismiss() {
+    private fun handleDismiss(reason: String) {
         val alarm = currentAlarm
+        WakeDnaLogger.i("AlarmService", "handleDismiss alarmId=${alarm?.id} reason=$reason")
         serviceScope.launch {
             val app = applicationContext as WakeDnaApp
             if (alarm != null) {
                 if (alarm.repeatDays.isEmpty()) {
-                    // 单次闹钟停铃后自动关闭开关
                     app.alarmRepository.setAlarmEnabled(alarm.id, false)
                     app.alarmScheduler.cancel(alarm.id)
                 } else {
-                    // 重复闹钟安排下一次触发
                     app.alarmScheduler.schedule(alarm)
                 }
             }
-            stopAllAndFinish()
+            stopAllAndFinish(reason = reason)
         }
     }
 
-    private fun stopPlaybackOnly() {
+    private fun stopPlaybackOnly(reason: String) {
         rampJob?.cancel()
         rampJob = null
         unregisterVolumeGuard()
-        mediaPlayer?.let {
-            runCatching {
-                if (it.isPlaying) it.stop()
-                it.release()
-            }
+        val playerToStop = synchronized(playbackLock) {
+            val p = mediaPlayer
+            mediaPlayer = null
+            p
         }
-        mediaPlayer = null
+        if (playerToStop != null) {
+            runCatching {
+                if (playerToStop.isPlaying) playerToStop.stop()
+                playerToStop.release()
+            }.onFailure { err ->
+                WakeDnaLogger.w("AlarmService", "error stopping MediaPlayer (reason=$reason)", err)
+            }
+            RingingStateHolder.markAudioState(playing = false, reason = reason)
+        } else {
+            WakeDnaLogger.i("AlarmService", "stopPlaybackOnly no active MediaPlayer (reason=$reason)")
+        }
         stopVibration()
     }
 
-    private fun stopAllAndFinish() {
-        stopPlaybackOnly()
-        savedAlarmVolume?.let { orig ->
-            runCatching {
-                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, orig, 0)
-            }
-        }
+    private fun restoreAlarmVolumeIfSaved(reason: String) {
+        val orig = savedAlarmVolume ?: return
         savedAlarmVolume = null
         lockedTargetVolume = null
+        WakeDnaLogger.i("AlarmService", "restoreAlarmVolume STREAM_ALARM -> $orig (reason=$reason)")
+        runCatching {
+            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, orig, 0)
+        }
+    }
+
+    private fun stopAllAndFinish(reason: String) {
+        WakeDnaLogger.i("AlarmService", "stopAllAndFinish alarmId=${currentAlarm?.id} reason=$reason")
+        RingingStateHolder.registerImmediateAudioStopper(null)
+        stopPlaybackOnly(reason = reason)
+        restoreAlarmVolumeIfSaved(reason = reason)
         currentAlarm = null
-        RingingStateHolder.update(null)
+        RingingStateHolder.update(null, reason = reason)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -403,10 +489,15 @@ class AlarmRingingService : Service() {
     private fun buildNotification(
         alarm: AlarmConfig?,
         snoozeUsed: Int,
-        dormMute: Boolean
+        dormMute: Boolean,
+        linkedAppSilent: Boolean
     ): Notification {
         val alarmId = alarm?.id ?: -1L
-        val fullScreenIntent = buildRingingActivityIntent(alarmId, snoozeUsed)
+        val fullScreenIntent = AlarmRingingActivity.createResumeIntent(
+            context = this,
+            alarmId = alarmId,
+            snoozeUsedCount = snoozeUsed
+        )
         val fullScreenPendingIntent = PendingIntent.getActivity(
             this,
             9001,
@@ -422,12 +513,13 @@ class AlarmRingingService : Service() {
 
         val contentText = buildString {
             if (dormMute) append("[宿舍静音] ")
+            else if (linkedAppSilent) append("[关联应用独立音效] ")
             if (!alarm?.bigNote.isNullOrBlank()) {
                 append(alarm!!.bigNote.take(40))
             } else if (alarm?.taskConfig?.hasAnyTask == true) {
-                append("点击进入完成停铃任务")
+                append("点击返回完成停铃任务")
             } else {
-                append("点击查看或关闭闹钟")
+                append("点击返回响铃界面或关闭闹钟")
             }
         }
 
@@ -472,16 +564,6 @@ class AlarmRingingService : Service() {
         return builder.build()
     }
 
-    private fun buildRingingActivityIntent(alarmId: Long, snoozeUsed: Int): Intent {
-        return Intent(this, AlarmRingingActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(AlarmReceiver.EXTRA_ALARM_ID, alarmId)
-            putExtra(AlarmReceiver.EXTRA_SNOOZE_USED_COUNT, snoozeUsed)
-        }
-    }
-
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -502,7 +584,13 @@ class AlarmRingingService : Service() {
     }
 
     override fun onDestroy() {
-        stopPlaybackOnly()
+        WakeDnaLogger.i("AlarmService", "onDestroy currentAlarmId=${currentAlarm?.id}")
+        RingingStateHolder.registerImmediateAudioStopper(null)
+        stopPlaybackOnly(reason = "service_destroyed")
+        restoreAlarmVolumeIfSaved(reason = "service_destroyed")
+        if (RingingStateHolder.isRinging) {
+            RingingStateHolder.update(null, reason = "service_destroyed_cleanup")
+        }
         releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()
@@ -513,6 +601,7 @@ class AlarmRingingService : Service() {
         const val ACTION_START_RINGING = "com.wakedna.alarm.ACTION_START_RINGING"
         const val ACTION_SNOOZE_RINGING = "com.wakedna.alarm.ACTION_SNOOZE_RINGING"
         const val ACTION_DISMISS_RINGING = "com.wakedna.alarm.ACTION_DISMISS_RINGING"
+        const val EXTRA_STOP_REASON = "extra_stop_reason"
 
         fun presetResId(presetId: String?): Int = when (PresetRingtone.fromId(presetId)) {
             PresetRingtone.PULSE -> R.raw.alarm_pulse

@@ -788,11 +788,19 @@ fun AlarmEditorScreen(
                                     FilterChip(
                                         selected = pc.presetGameId == preset.id,
                                         onClick = {
+                                            val matchedInstances = AppPickerHelper.queryInstancesForPackages(
+                                                context,
+                                                preset.candidatePackages
+                                            )
+                                            val first = matchedInstances.firstOrNull()
                                             draft = draft.copy(
                                                 postDismissConfig = pc.copy(
                                                     presetGameId = preset.id,
-                                                    targetAppPackage = preset.candidatePackages.first(),
-                                                    targetAppName = preset.displayName
+                                                    targetAppPackage = first?.packageName ?: preset.candidatePackages.first(),
+                                                    targetAppName = preset.displayName,
+                                                    targetUserSerial = first?.userSerial,
+                                                    targetComponentClass = first?.componentName?.className,
+                                                    targetInstanceLabel = first?.profileLabel
                                                 )
                                             )
                                         },
@@ -805,6 +813,56 @@ fun AlarmEditorScreen(
                                 }
                             }
 
+                            // 探测目标应用是否存在多实例（多渠道包或可见的分身/工作资料），支持明确选择目标实例
+                            val candidatePackages = remember(pc.presetGameId, pc.targetAppPackage) {
+                                val preset = GamePreset.fromId(pc.presetGameId)
+                                if (preset != null) {
+                                    (listOfNotNull(pc.targetAppPackage.takeIf { it.isNotBlank() }) + preset.candidatePackages).distinct()
+                                } else {
+                                    listOfNotNull(pc.targetAppPackage.trim().takeIf { it.isNotEmpty() })
+                                }
+                            }
+                            val detectedInstances = remember(candidatePackages) {
+                                AppPickerHelper.queryInstancesForPackages(context, candidatePackages)
+                            }
+                            if (detectedInstances.size > 1) {
+                                Text(
+                                    text = "检测到多个实例/渠道，请选择要直接启动的目标实例：",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = WakeMint
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    detectedInstances.forEach { inst ->
+                                        val isCurrent = pc.targetAppPackage == inst.packageName &&
+                                            pc.targetUserSerial == inst.userSerial &&
+                                            (pc.targetComponentClass == null || pc.targetComponentClass == inst.componentName?.className)
+                                        FilterChip(
+                                            selected = isCurrent,
+                                            onClick = {
+                                                draft = draft.copy(
+                                                    postDismissConfig = pc.copy(
+                                                        targetAppPackage = inst.packageName,
+                                                        targetAppName = inst.label,
+                                                        targetUserSerial = inst.userSerial,
+                                                        targetComponentClass = inst.componentName?.className,
+                                                        targetInstanceLabel = inst.profileLabel
+                                                    )
+                                                )
+                                            },
+                                            label = {
+                                                Text("${inst.label} · ${inst.profileLabel}")
+                                            }
+                                        )
+                                    }
+                                }
+                            } else if (!pc.targetInstanceLabel.isNullOrBlank()) {
+                                Text(
+                                    text = "已锁定启动空间：${pc.targetInstanceLabel}",
+                                    fontSize = 12.sp,
+                                    color = WakeMint
+                                )
+                            }
+
                             OutlinedTextField(
                                 value = pc.targetAppPackage,
                                 onValueChange = { pkg ->
@@ -812,7 +870,10 @@ fun AlarmEditorScreen(
                                         postDismissConfig = pc.copy(
                                             presetGameId = null,
                                             targetAppPackage = pkg,
-                                            targetAppName = pkg
+                                            targetAppName = pkg,
+                                            targetUserSerial = null,
+                                            targetComponentClass = null,
+                                            targetInstanceLabel = null
                                         )
                                     )
                                 },
@@ -823,8 +884,45 @@ fun AlarmEditorScreen(
 
                             OutlinedButton(onClick = { showAppPickerDialog = true }) {
                                 Icon(Icons.Default.Apps, contentDescription = null)
-                                Text(" 从已安装应用中选择")
+                                Text(" 从已安装应用中选择（支持区分分身）")
                             }
+
+                            Text(
+                                text = "双开兼容说明：支持通过系统多空间接口直达所选实例；若部分国产 ROM 强制弹出「原应用/双开」选择框，闹钟会提前安全停止，不会卡死或残留响铃。",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            HorizontalDivider()
+
+                            Text(
+                                text = "关联应用声音解耦（与普通闹钟铃声独立）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = WakeAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            SwitchRow(
+                                title = "跳转关联应用前立即切停闹钟铃声",
+                                subtitle = "默认开启：先同步掐断闹钟音频再拉起游戏/应用，避免闹铃和游戏开屏声混在一起",
+                                checked = pc.stopAlarmAudioBeforeLaunch,
+                                onCheckedChange = {
+                                    draft = draft.copy(
+                                        postDismissConfig = pc.copy(stopAlarmAudioBeforeLaunch = it)
+                                    )
+                                }
+                            )
+
+                            SwitchRow(
+                                title = "响铃时不播普通闹铃（纯关联应用声音唤醒）",
+                                subtitle = "默认关闭：开启后响铃仅震动+亮屏提醒，完成停铃解锁后直接听游戏/应用声音冲击大脑",
+                                checked = pc.muteNormalRingtoneForLinkedApp,
+                                onCheckedChange = {
+                                    draft = draft.copy(
+                                        postDismissConfig = pc.copy(muteNormalRingtoneForLinkedApp = it)
+                                    )
+                                }
+                            )
                         }
 
                         HorizontalDivider()
@@ -930,7 +1028,10 @@ fun AlarmEditorScreen(
                     postDismissConfig = draft.postDismissConfig.copy(
                         presetGameId = null,
                         targetAppPackage = info.packageName,
-                        targetAppName = info.label
+                        targetAppName = info.label,
+                        targetUserSerial = info.userSerial,
+                        targetComponentClass = info.componentClass,
+                        targetInstanceLabel = info.profileLabel
                     )
                 )
                 showAppPickerDialog = false
@@ -959,7 +1060,8 @@ private fun InstalledAppPickerDialog(
         if (query.isBlank()) apps
         else apps.filter {
             it.label.contains(query, ignoreCase = true) ||
-                it.packageName.contains(query, ignoreCase = true)
+                it.packageName.contains(query, ignoreCase = true) ||
+                it.profileLabel.contains(query, ignoreCase = true)
         }
     }
 
@@ -971,7 +1073,7 @@ private fun InstalledAppPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("搜索应用名或包名") },
+                    placeholder = { Text("搜索应用名、包名或空间") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -986,7 +1088,7 @@ private fun InstalledAppPickerDialog(
                             .heightIn(max = 280.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(filtered, key = { it.packageName }) { item ->
+                        items(filtered, key = { it.uniqueKey }) { item ->
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -995,7 +1097,11 @@ private fun InstalledAppPickerDialog(
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(item.label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        text = "${item.label} · ${item.profileLabel}",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
                                     Text(
                                         text = item.packageName,
                                         fontSize = 11.sp,

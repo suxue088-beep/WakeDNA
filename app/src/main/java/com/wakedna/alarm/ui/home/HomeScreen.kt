@@ -59,9 +59,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wakedna.alarm.WakeDnaApp
 import com.wakedna.alarm.alarm.AlarmReceiver
 import com.wakedna.alarm.alarm.AlarmRingingService
+import com.wakedna.alarm.alarm.RingingStateHolder
 import com.wakedna.alarm.data.model.AlarmConfig
 import com.wakedna.alarm.data.model.PostDismissActionType
 import com.wakedna.alarm.domain.AlarmTimeCalculator
+import com.wakedna.alarm.ui.ringing.AlarmRingingActivity
 import com.wakedna.alarm.ui.theme.WakeAmber
 import com.wakedna.alarm.ui.theme.WakeMint
 import com.wakedna.alarm.ui.theme.WakeOrange
@@ -85,6 +87,7 @@ fun HomeScreen(
 
     val alarms by app.alarmRepository.alarms.collectAsStateWithLifecycle()
     val settings by app.alarmRepository.settings.collectAsStateWithLifecycle()
+    val activeRinging by RingingStateHolder.activeState.collectAsStateWithLifecycle()
 
     var missingCorePermissions by remember {
         mutableIntStateOf(
@@ -158,6 +161,56 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // 响铃中兜底返回条：极端机型延迟自动拉起时可一键回到响铃/解锁界面
+            val ringing = activeRinging
+            if (ringing != null) {
+                item(key = "active_ringing_banner") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                context.startActivity(
+                                    AlarmRingingActivity.createResumeIntent(
+                                        context = context,
+                                        alarmId = ringing.alarm.id,
+                                        snoozeUsedCount = ringing.snoozeUsedCount
+                                    )
+                                )
+                            },
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xFF4A1812),
+                        border = BorderStroke(1.5.dp, WakeOrange)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = WakeOrange
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "闹钟正在响铃中 · 点此返回响铃界面",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "${ringing.alarm.formattedTime()} ${ringing.alarm.label}".trim(),
+                                    fontSize = 12.sp,
+                                    color = WakeAmber
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 宿舍静音 / 应急模式总开关
             item {
                 Surface(
@@ -362,7 +415,12 @@ private fun AlarmItemCard(
                 PostDismissActionType.OPEN_URL -> add("停铃开网页")
                 PostDismissActionType.LAUNCH_APP -> {
                     val name = alarm.postDismissConfig.targetAppName.ifBlank { "App" }
-                    add("停铃启动:$name")
+                    val inst = alarm.postDismissConfig.targetInstanceLabel
+                    val suffix = if (!inst.isNullOrBlank() && inst != "主空间") "($inst)" else ""
+                    add("停铃启动:$name$suffix")
+                    if (alarm.postDismissConfig.muteNormalRingtoneForLinkedApp) {
+                        add("纯应用音唤醒")
+                    }
                 }
                 PostDismissActionType.NONE -> add("停铃调媒体音")
             }

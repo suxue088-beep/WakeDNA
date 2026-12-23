@@ -173,8 +173,14 @@ fun AlarmRingingScreen(
                         text = "宿舍静音/应急模式",
                         tint = WakeTeal
                     )
+                } else if (ringingState.normalRingtoneMutedForLinkedApp) {
+                    RingingBadge(
+                        icon = Icons.AutoMirrored.Filled.VolumeOff,
+                        text = "关联应用独立音效（普通铃声静音）",
+                        tint = WakeMint
+                    )
                 }
-                if (alarm.antiVolumeDown && !ringingState.dormMuteActive) {
+                if (alarm.antiVolumeDown && !ringingState.dormMuteActive && !ringingState.normalRingtoneMutedForLinkedApp) {
                     RingingBadge(
                         icon = Icons.Default.Shield,
                         text = "防调小音量已锁定",

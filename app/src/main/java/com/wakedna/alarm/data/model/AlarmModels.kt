@@ -96,14 +96,28 @@ data class PostDismissConfig(
     val targetAppPackage: String = "",
     val targetAppName: String = "",
     val presetGameId: String? = null,
+    /** 多开/工作资料场景下记录的 UserHandle 序列号（UserManager.getSerialNumberForUser），null 表示默认主实例 */
+    val targetUserSerial: Long? = null,
+    /** 可选精确启动组件类名，配合 LauncherApps.startMainActivity 避免多开歧义 */
+    val targetComponentClass: String? = null,
+    /** 用于界面展示的实例标签（如“主空间 / 工作资料或分身”） */
+    val targetInstanceLabel: String? = null,
+    /** 跳转关联应用前立即同步切停闹钟铃声，避免与游戏/应用启动声音混响 */
+    val stopAlarmAudioBeforeLaunch: Boolean = true,
+    /** 关联应用独立音频模式：响铃时不播普通闹钟铃声（仅震动/亮屏），解锁后直接听关联应用声音 */
+    val muteNormalRingtoneForLinkedApp: Boolean = false,
     val adjustMediaVolume: Boolean = false,
     val mediaVolumePercent: Int = 60
 ) {
+    val isLaunchAppConfigured: Boolean
+        get() = enabled &&
+            actionType == PostDismissActionType.LAUNCH_APP &&
+            (targetAppPackage.isNotBlank() || !presetGameId.isNullOrBlank())
+
     val hasEffectiveAction: Boolean
         get() = enabled && (
             (actionType == PostDismissActionType.OPEN_URL && targetUrl.isNotBlank()) ||
-                (actionType == PostDismissActionType.LAUNCH_APP &&
-                    (targetAppPackage.isNotBlank() || !presetGameId.isNullOrBlank())) ||
+                isLaunchAppConfigured ||
                 adjustMediaVolume
             )
 }
