@@ -14,7 +14,7 @@
   - `AlarmRingingActivity` 在 `onPause()` / `onStop()` 中绝不可主动 `finish()`。
   - `MainActivity` 在 `onCreate`、`onNewIntent`、`onResume` 中必须检查 `RingingStateHolder.isRinging`；若正在响铃则零动画拉回 `AlarmRingingActivity`（并去重避免 `onCreate` + `onResume` 连续触发两次 `startActivity`）。
   - `HomeScreen` 顶部保留「闹钟正在响铃中 · 点此返回响铃界面」兜底条幅。
-- **状态日志规范**：统一使用 `WakeDnaLogger`（Logcat Tag 固定为 `WakeDNA`，可用 `adb logcat -s WakeDNA` 过滤），覆盖响铃起停、音频起停原因、Activity 生命周期、切回拉起判定与联动启动路径。
+- **状态日志规范**：统一使用 `WakeDnaLogger`（Logcat Tag 固定为 `WakeDNA`，可用 `adb logcat -s WakeDNA` 过滤），覆盖响铃起停、音频起停原因、Activity 生命周期、切回拉起判定与联动启动路径；同时在设置/权限自检页（`PermissionCheckScreen`）底部保留「复制日志 / 导出分享」入口，方便无 ADB 测试机直接反馈日志。
 
 ## 3. 双开/分身应用启动与 Android 10+ 合规（来自实测 Bug 2）
 - **前台解锁时机**：停铃后打开网页或启动 App 必须在 `AlarmRingingActivity` 前台且完成 `KeyguardManager.requestDismissKeyguard` 解锁后触发，避免 Android 10+ 后台启动限制拦截。

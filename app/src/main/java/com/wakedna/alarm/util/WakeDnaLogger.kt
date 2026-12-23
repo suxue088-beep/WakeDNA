@@ -43,6 +43,23 @@ object WakeDnaLogger {
 
     fun recentLogs(): List<String> = synchronized(lock) { ringBuffer.toList() }
 
+    fun entryCount(): Int = synchronized(lock) { ringBuffer.size }
+
+    fun formatExportReport(headerLines: List<String> = emptyList()): String {
+        val logs = recentLogs()
+        return buildString {
+            appendLine("=== WakeDNA 状态诊断日志 ===")
+            headerLines.forEach { appendLine(it) }
+            appendLine("记录条数: ${logs.size}")
+            appendLine("----------------------------")
+            if (logs.isEmpty()) {
+                appendLine("(暂无状态日志，触发一次试响或切换页面后将自动记录)")
+            } else {
+                logs.forEach { appendLine(it) }
+            }
+        }.trimEnd()
+    }
+
     fun clearForTest() = synchronized(lock) { ringBuffer.clear() }
 
     private fun record(level: String, component: String, message: String) {

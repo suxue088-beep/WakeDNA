@@ -191,4 +191,20 @@ class RingingAndLinkedAppTest {
         assertEquals(null, parsed.targetUserSerial)
         assertEquals(null, parsed.targetComponentClass)
     }
+
+    @Test
+    fun diagnosticLoggerExportsHeaderAndRecentEntries() {
+        WakeDnaLogger.i("MainActivity", "onResume redirected=true")
+        WakeDnaLogger.w("PostDismiss", "fallback startActivity")
+
+        val report = WakeDnaLogger.formatExportReport(
+            headerLines = listOf("App版本: 1.0.1")
+        )
+        assertEquals(2, WakeDnaLogger.entryCount())
+        assertTrue(report.contains("WakeDNA 状态诊断日志"))
+        assertTrue(report.contains("App版本: 1.0.1"))
+        assertTrue(report.contains("记录条数: 2"))
+        assertTrue(report.contains("MainActivity: onResume redirected=true"))
+        assertTrue(report.contains("PostDismiss: fallback startActivity"))
+    }
 }

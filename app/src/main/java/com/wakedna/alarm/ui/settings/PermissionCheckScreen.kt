@@ -1,9 +1,15 @@
 package com.wakedna.alarm.ui.settings
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,11 +22,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -43,18 +54,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.wakedna.alarm.alarm.RingingStateHolder
 import com.wakedna.alarm.ui.theme.WakeAmber
 import com.wakedna.alarm.ui.theme.WakeMint
 import com.wakedna.alarm.ui.theme.WakeOrange
+import com.wakedna.alarm.ui.theme.WakeTeal
 import com.wakedna.alarm.util.PermissionCheckItem
 import com.wakedna.alarm.util.PermissionHelper
 import com.wakedna.alarm.util.PermissionKind
+import com.wakedna.alarm.util.WakeDnaLogger
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -222,9 +237,169 @@ fun PermissionCheckScreen(
                 }
             }
 
+            item(key = "diagnostic_log_export") {
+                DiagnosticLogExportCard(context = context)
+            }
+
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
     }
+}
+
+@Composable
+private fun DiagnosticLogExportCard(context: Context) {
+    val appVersion = remember(context) {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.versionName ?: "unknown"
+        }.getOrDefault("unknown")
+    }
+    var showPreview by remember { mutableStateOf(false) }
+    var logSnapshot by remember { mutableStateOf(buildDiagnosticReport(appVersion)) }
+    var logCount by remember { mutableStateOf(WakeDnaLogger.entryCount()) }
+
+    fun refreshSnapshot(): String {
+        val report = buildDiagnosticReport(appVersion)
+        logSnapshot = report
+        logCount = WakeDnaLogger.entryCount()
+        return report
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.BugReport,
+                contentDescription = null,
+                tint = WakeTeal
+            )
+            Text(
+                text = "诊断与状态日志（免 ADB 导出）",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "版本：WakeDNA v$appVersion · 当前缓存 $logCount 条状态日志",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "包含响铃起停、音频起停原因、Activity 生命周期、切回拉起判定与双开/联动启动路径，测试机未连电脑时可直接复制或分享发送。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val report = refreshSnapshot()
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("WakeDNA 状态日志", report))
+                            Toast.makeText(
+                                context,
+                                "已复制最近 $logCount 条状态日志到剪贴板",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = WakeOrange)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null)
+                        Text(" 复制日志", fontSize = 13.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val report = refreshSnapshot()
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "WakeDNA v$appVersion 状态诊断日志")
+                                putExtra(Intent.EXTRA_TEXT, report)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(sendIntent, "导出/分享 WakeDNA 状态日志")
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "未找到可用的分享应用，请改用「复制日志」", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null)
+                        Text(" 导出/分享", fontSize = 13.sp)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (!showPreview) refreshSnapshot()
+                            showPreview = !showPreview
+                        }
+                    ) {
+                        Text(if (showPreview) "收起日志预览" else "展开预览最近日志", color = WakeTeal)
+                    }
+                    TextButton(
+                        onClick = { refreshSnapshot() }
+                    ) {
+                        Text("刷新条数")
+                    }
+                }
+
+                AnimatedVisibility(visible = showPreview) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF0A0C12)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = logSnapshot,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = Color(0xFFCBD5E1),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildDiagnosticReport(appVersion: String): String {
+    val active = RingingStateHolder.activeState.value
+    val header = listOf(
+        "App版本: $appVersion",
+        "设备型号: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT})",
+        "当前响铃态: isRinging=${RingingStateHolder.isRinging}, alarmId=${active?.alarm?.id}, audioPlaying=${active?.audioPlaying}, lastAudioReason=${RingingStateHolder.lastAudioEventReason}"
+    )
+    return WakeDnaLogger.formatExportReport(header)
 }
 
 @Composable
