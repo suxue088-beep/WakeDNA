@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">炸醒 WakeDNA</string>
+    <string name="channel_alarm_name">闹钟响铃</string>
+    <string name="channel_alarm_desc">用于全屏唤醒与闹钟持续响铃的高优先级通知</string>
+    <string name="channel_status_name">闹钟状态提示</string>
+    <string name="channel_status_desc">用于贪睡提醒或闹钟联动提示</string>
+</resources>

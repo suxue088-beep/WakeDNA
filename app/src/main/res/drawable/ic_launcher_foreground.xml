@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Glow ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+        android:strokeWidth="5"
+        android:strokeColor="#FF6B35" />
+    <!-- Top alarm bells -->
+    <path
+        android:fillColor="#FF9F1C"
+        android:pathData="M31,27 L39,21 L43,26 L35,32 Z" />
+    <path
+        android:fillColor="#FF9F1C"
+        android:pathData="M77,27 L69,21 L65,26 L73,32 Z" />
+    <!-- Lightning bolt inside clock face -->
+    <path
+        android:fillColor="#FFD166"
+        android:pathData="M57,36 L44,56 L53,56 L50,73 L65,51 L55,51 Z" />
+</vector>

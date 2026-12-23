@@ -1,0 +1,293 @@
+package com.wakedna.alarm.ui.settings
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.wakedna.alarm.ui.theme.WakeAmber
+import com.wakedna.alarm.ui.theme.WakeMint
+import com.wakedna.alarm.ui.theme.WakeOrange
+import com.wakedna.alarm.util.PermissionCheckItem
+import com.wakedna.alarm.util.PermissionHelper
+import com.wakedna.alarm.util.PermissionKind
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PermissionCheckScreen(
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var itemsList by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
+
+    fun refreshPermissions() {
+        itemsList = PermissionHelper.checkAll(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        refreshPermissions()
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        refreshPermissions()
+    }
+
+    val coreItems = itemsList.filter { it.requiredForCore }
+    val coreGrantedCount = coreItems.count { it.isGranted }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("权限自检与国产 ROM 保活") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (coreGrantedCount == coreItems.size) WakeMint.copy(alpha = 0.5f)
+                        else WakeOrange.copy(alpha = 0.6f)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = if (coreGrantedCount == coreItems.size) {
+                                "核心闹钟权限已全部就绪 ($coreGrantedCount/${coreItems.size})"
+                            } else {
+                                "核心闹钟权限就绪：$coreGrantedCount/${coreItems.size}"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = if (coreGrantedCount == coreItems.size) WakeMint else WakeOrange
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "下方列出精确闹钟、全屏通知、忽略电池优化、通知权限，以及可选的系统亮度与录音权限，点击即可一键前往授权。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            items(itemsList, key = { it.kind.name }) { item ->
+                PermissionRowCard(
+                    item = item,
+                    onRequest = {
+                        when (item.kind) {
+                            PermissionKind.POST_NOTIFICATIONS -> {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !item.isGranted) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PermissionHelper.openPermissionSettings(context, item.kind)
+                                }
+                            }
+
+                            PermissionKind.RECORD_AUDIO -> {
+                                if (!item.isGranted) {
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                } else {
+                                    PermissionHelper.openPermissionSettings(context, item.kind)
+                                }
+                            }
+
+                            else -> {
+                                PermissionHelper.openPermissionSettings(context, item.kind)
+                            }
+                        }
+                    }
+                )
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhoneAndroid,
+                        contentDescription = null,
+                        tint = WakeAmber
+                    )
+                    Text(
+                        text = "国产系统自启动与后台保活指南",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            items(PermissionHelper.oemGuides, key = { it.brand }) { guide ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = guide.brand,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = WakeAmber
+                        )
+                        Text(
+                            text = guide.steps,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(modifier = Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun PermissionRowCard(
+    item: PermissionCheckItem,
+    onRequest: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = if (item.isGranted) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = when {
+                    item.isGranted -> WakeMint
+                    item.requiredForCore -> WakeOrange
+                    else -> WakeAmber
+                }
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        text = if (item.requiredForCore) "核心" else "可选",
+                        fontSize = 11.sp,
+                        color = if (item.requiredForCore) WakeOrange else Color(0xFF94A3B8)
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = item.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (item.isGranted) {
+                OutlinedButton(onClick = onRequest) {
+                    Text(item.statusNote, fontSize = 12.sp)
+                }
+            } else {
+                Button(
+                    onClick = onRequest,
+                    colors = ButtonDefaults.buttonColors(containerColor = WakeOrange)
+                ) {
+                    Text("去开启", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
